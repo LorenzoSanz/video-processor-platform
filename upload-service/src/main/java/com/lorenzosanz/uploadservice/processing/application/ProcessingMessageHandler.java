@@ -2,13 +2,25 @@
 package com.lorenzosanz.uploadservice.processing.application;
 
 import java.time.Duration;
+import java.time.Instant;
 import java.util.UUID;
 
 import com.lorenzosanz.uploadservice.processing.application.port.ProcessingCancellationToken;
 import com.lorenzosanz.uploadservice.processing.application.port.ProcessingCommand;
 import com.lorenzosanz.uploadservice.processing.application.port.ProcessingJobProcessor;
 import com.lorenzosanz.uploadservice.processing.application.port.ProcessingResult;
+import com.lorenzosanz.uploadservice.processing.application.ProcessingJobClaimResult.AlreadyCompleted;
+import com.lorenzosanz.uploadservice.processing.application.ProcessingJobClaimResult.Claimed;
+import com.lorenzosanz.uploadservice.processing.application.ProcessingJobClaimResult.LeaseActive;
+import com.lorenzosanz.uploadservice.processing.application.ProcessingJobClaimResult.NotFound;
+import com.lorenzosanz.uploadservice.processing.application.ProcessingJobClaimResult.RetryNotDue;
+import com.lorenzosanz.uploadservice.processing.application.ProcessingJobClaimResult.TerminallyFailed;
+import com.lorenzosanz.uploadservice.processing.application.ProcessingMessageHandlingResult.DeferUntil;
 import com.lorenzosanz.uploadservice.processing.domain.ProcessingJob;
+
+import static com.lorenzosanz.uploadservice.processing.application.ProcessingMessageHandlingResult.AcknowledgementReason.ALREADY_COMPLETED;
+import static com.lorenzosanz.uploadservice.processing.application.ProcessingMessageHandlingResult.AcknowledgementReason.TERMINAL_FAILURE;
+import static com.lorenzosanz.uploadservice.processing.application.ProcessingMessageHandlingResult.UnacknowledgedReason.JOB_NOT_FOUND;
 
 public class ProcessingMessageHandler {
 
@@ -38,43 +50,14 @@ public class ProcessingMessageHandler {
                 leaseDuration
         );
 
-        if (claimResult instanceof ProcessingJobClaimResult.Claimed claimed) {
-            return processClaimedJob(claimed.job());
-        }
-
-        if (claimResult instanceof ProcessingJobClaimResult.LeaseActive leaseActive) {
-            return new ProcessingMessageHandlingResult.DeferUntil(
-                    leaseActive.leaseUntil()
-            );
-        }
-
-        if (claimResult instanceof ProcessingJobClaimResult.RetryNotDue retryNotDue) {
-            return new ProcessingMessageHandlingResult.DeferUntil(
-                    retryNotDue.nextAttemptAt()
-            );
-        }
-
-        if (claimResult instanceof ProcessingJobClaimResult.AlreadyCompleted) {
-            return acknowledged(
-                    ProcessingMessageHandlingResult.AcknowledgementReason.ALREADY_COMPLETED
-            );
-        }
-
-        if (claimResult instanceof ProcessingJobClaimResult.TerminallyFailed) {
-            return acknowledged(
-                    ProcessingMessageHandlingResult.AcknowledgementReason.TERMINAL_FAILURE
-            );
-        }
-
-        if (claimResult instanceof ProcessingJobClaimResult.NotFound) {
-            return unacknowledged(
-                    ProcessingMessageHandlingResult.UnacknowledgedReason.JOB_NOT_FOUND
-            );
-        }
-
-        throw new IllegalStateException(
-                "Unsupported processing claim result: " + claimResult
-        );
+        return switch (claimResult) {
+            case Claimed(ProcessingJob job) -> processClaimedJob(job);
+            case LeaseActive(Instant leaseUntil) -> new DeferUntil(leaseUntil);
+            case RetryNotDue(Instant nextAttemptAt) -> new DeferUntil(nextAttemptAt);
+            case AlreadyCompleted() -> acknowledged(ALREADY_COMPLETED);
+            case TerminallyFailed() -> acknowledged(TERMINAL_FAILURE);
+            case NotFound() -> unacknowledged(JOB_NOT_FOUND);
+        };
     }
 
     private ProcessingMessageHandlingResult processClaimedJob(
